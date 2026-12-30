@@ -11,12 +11,30 @@ LOCK="data/.publish.lock"
 log() { echo "[$(date '+%F %T')] $*"; }
 
 # 동시 실행 방지(launchd + 수동/버튼). mkdir 은 원자적.
+# 비정상 종료(슬립·강제종료)로 잠금이 남으면 자동 해제:
+#  - 잠금에 기록된 PID 프로세스가 없거나
+#  - PID 기록이 없는 잠금이 STALE_MIN 분 이상 지난 경우
+STALE_MIN=120
 mkdir -p data
 if ! mkdir "$LOCK" 2>/dev/null; then
-  log "다른 실행이 진행 중 — 건너뜀"
-  exit 0
+  stale=0
+  if [ -f "$LOCK/pid" ]; then
+    oldpid="$(cat "$LOCK/pid" 2>/dev/null || echo "")"
+    if [ -z "$oldpid" ] || ! kill -0 "$oldpid" 2>/dev/null; then stale=1; fi
+  elif [ -n "$(find "$LOCK" -maxdepth 0 -mmin +"$STALE_MIN" 2>/dev/null)" ]; then
+    stale=1
+  fi
+  if [ "$stale" = 1 ]; then
+    log "남은 잠금 감지(이전 실행 비정상 종료) — 자동 해제"
+    rm -rf "$LOCK"
+    mkdir "$LOCK" 2>/dev/null || { log "잠금 재획득 실패 — 건너뜀"; exit 0; }
+  else
+    log "다른 실행이 진행 중 — 건너뜀"
+    exit 0
+  fi
 fi
-trap 'rmdir "$LOCK" 2>/dev/null || true' EXIT
+echo $$ > "$LOCK/pid"
+trap 'rm -rf "$LOCK" 2>/dev/null || true' EXIT
 
 # 1) 조회 + 알림 + 데이터 생성
 log "snapshot 실행"
